@@ -1,58 +1,77 @@
-# Salesforce DX Project
+# Duplicate Contact Merge Assistant (Salesforce)
 
-Salesforce DX is a development approach that brings source-driven development, team collaboration, and continuous integration to the Salesforce Platform. Instead of working directly in an org through a web browser, you work with metadata as source files in a local DX project, track changes in version control, and deploy through automated processes.
+A Salesforce tool that automatically detects likely duplicate Contact records using
+fuzzy matching (name, email, phone), surfaces them in a review UI, and lets a user
+safely merge or dismiss each match — with a full audit trail.
 
-This project template gets you started with the tools and structure you need to build Salesforce applications using source control, scratch orgs, and the Salesforce CLI.
+Built using an AI-assisted ("Vibe Coding") workflow with Claude AI in VS Code,
+with every piece manually reviewed, tested, and verified against real org data
+before being considered done.
 
-## Prerequisites
+## What it does
 
-Before you start, make sure you have:
+1. A scheduled batch job scans Contacts nightly, compares them pairwise, and scores
+   similarity using a weighted algorithm (name, email, phone).
+2. Any pair scoring above a threshold is saved as a "pending match" record.
+3. A Lightning Web Component displays pending matches side-by-side, with a
+   similarity badge, so a user can review them.
+4. The user clicks **Keep Contact A**, **Keep Contact B**, or **Not a Duplicate** —
+   the first two trigger a real Salesforce merge (`Database.merge()`), the third
+   just dismisses the match without touching any data.
 
-- **Salesforce CLI** - Download from [developer.salesforce.com/tools/salesforcecli](https://developer.salesforce.com/tools/salesforcecli). See [Install Salesforce CLI](https://developer.salesforce.com/docs/atlas.en-us.sfdx_setup.meta/sfdx_setup/sfdx_setup_install_cli.htm) for details.
-- **VS Code with Salesforce Extension Pack** - See [Installation Instructions](https://developer.salesforce.com/docs/platform/sfvscode-extensions/guide/install.html) for details. Includes the Agentforce Vibes extension.
-- **A development org** - Sign up for a free Developer Edition org [here](https://developer.salesforce.com/signup).
-- **Dev Hub enabled** (optional, required to create scratch orgs) - You can enable Dev Hub in your development org under Setup > Dev Hub.  See [Provide Developers Access to Salesforce DX Tools](https://developer.salesforce.com/docs/atlas.en-us.sfdx_dev.meta/sfdx_dev/sfdx_setup_dx_tools.htm).
+## Architecture
 
-## Project Structure
+| Component | Type | Purpose |
+|---|---|---|
+| `FuzzyMatchService` | Apex class | Calculates a 0–100 similarity score between two Contacts using Levenshtein distance (name), normalized email comparison, and country-code-aware phone matching |
+| `Duplicate_Match__c` | Custom object | Stores each detected pair, its score, and review status (Pending / Merged / Dismissed) |
+| `DuplicateContactFinderBatch` | Batch Apex | Scans Contacts in scoped batches, calls `FuzzyMatchService`, and creates `Duplicate_Match__c` records for matches above threshold |
+| `DuplicateContactFinderScheduler` | Schedulable Apex | Runs the batch job automatically once daily |
+| `ContactMergeService` | Apex class | Safely wraps `Database.merge()` with existence checks and error handling; also handles dismissals |
+| `duplicateReviewList` | LWC | Displays pending matches and lets a user merge or dismiss each one |
 
-Your DX project follows this structure:
+## Engineering decisions worth noting
 
-- **`force-app/main/default/`** - Your metadata source files live in this default package directory. You can configure additional package directories in the `sfdx-project.json` file.
-- **`config/`** - Scratch org definitions and project settings
-- **`scripts/`** - Automation scripts for common tasks
-- **`sfdx-project.json`** - Project manifest that defines package directories, namespace, API version, and other project-level settings
+A few real issues were found and fixed during development — not just "it worked the first time":
 
-See [Salesforce DX Project Configuration](https://developer.salesforce.com/docs/atlas.en-us.sfdx_dev.meta/sfdx_dev/sfdx_dev_ws_config.htm).
+- **Phone matching originally had a false-positive bug**: `800-555-1234` and
+  `555-1234` were scoring as an exact match purely because the shorter number
+  was a digit-suffix of the longer one — with no evidence either number was
+  actually international. Fixed by requiring an explicit `+` or `00` prefix as
+  real evidence of a country code, rather than inferring it from digit-count alone.
+- **Name-order swaps** (e.g. "John Smith" vs "Smith John," a common data-entry
+  mistake) are checked by comparing both orderings and keeping the higher score.
+- **`Database.merge()` re-parents related records to the survivor** rather than
+  cascading deletes to anything referencing the removed Contact — confirmed by
+  testing a real merge and observing the `Duplicate_Match__c` record survived
+  and updated its status correctly, rather than being deleted.
+- **Threshold (60) was validated against real org data**, including 21
+  pre-existing sample Contacts, not just synthetic test cases — zero false
+  positives observed in that run.
+- **Known limitation, documented rather than silently ignored**: the `00`
+  international-trunk-prefix path in phone matching is detected but not fully
+  functional (digit-length comparison still rejects it) — `+`-prefixed numbers
+  are the verified, working path.
 
-## Get Started
+## Tech stack
 
-Ready to start developing? The [Get Started with Salesforce DX](https://developer.salesforce.com/docs/atlas.en-us.sfdx_dev.meta/sfdx_dev/sfdx_dev_get_started_dx.htm) guide walks you through your first project, from creating a scratch org to creating a simple Apex class or LWC to deploying your code to a sandbox.
+Apex (Batch, Schedulable, Service classes), Lightning Web Components, Salesforce
+Lightning Design System (SLDS), custom object metadata.
 
-## Common Salesforce CLI Commands
+## Test coverage
 
-Here are common CLI commands that you'll use the most:
+12 test methods across `FuzzyMatchServiceTest`, `DuplicateContactFinderBatchTest`,
+`ContactMergeServiceTest`, and `DuplicateContactFinderSchedulerTest` — covering
+happy paths, bulk data (50+ records), duplicate-run idempotency, and deliberate
+edge cases (null fields, already-deleted records, false-positive phone collisions).
 
-- `sf org login web`: Authorize an org
-- `sf org open`: Open your org in a browser
-- `sf org create scratch`: Create a scratch org
-- `sf project deploy start`: Deploy metadata to your org
-- `sf project retrieve start`: Retrieve metadata from your org
-- `sf template generate <artifact>`: Scaffold new components, such as Apex classes and triggers, LWC components, Lightning apps, and more
-- `sf apex <command>`: Run Apex tests, run anonymous Apex blocks, and view logs
-- `sf data <command>`: Work with test data
-- `sf alias <command>`: Manage org aliases
-- `sf config <command>`: Configure CLI settings
+## Demo
 
-## Use Agentforce Vibes to Build Lightning Apps
+[Add screen recording link here]
 
-Transform your ideas into custom Lightning apps that extend CRM workflows directly in Lightning Experience. Through natural conversations with Agentforce Vibes, implement custom objects and fields, complex business logic, and dynamic UI components. See [Build a Lightning App Using Agentforce Vibes](https://developer.salesforce.com/docs/platform/einstein-for-devs/guide/lexapp-overview.html).
+## Built with
 
-## Additional Resources
-
-- [Agentforce Vibes Developer Guide](https://developer.salesforce.com/docs/platform/einstein-for-devs/guide/einstein-overview.html)
-- [Salesforce CLI Installation Guide](https://developer.salesforce.com/docs/atlas.en-us.sfdx_setup.meta/sfdx_setup/sfdx_setup_intro.htm)
-- [Salesforce DX Developer Guide](https://developer.salesforce.com/docs/atlas.en-us.sfdx_dev.meta/sfdx_dev/)
-- [Salesforce CLI Command Reference](https://developer.salesforce.com/docs/atlas.en-us.sfdx_cli_reference.meta/sfdx_cli_reference/)
-- [Salesforce CLI Plugin Development Guide](https://developer.salesforce.com/docs/platform/salesforce-cli-plugin/guide/conceptual-overview.html)
-- [Salesforce VS Code Extensions Documentation](https://developer.salesforce.com/tools/vscode/)
-
+This project was built using Claude AI (Anthropic) as an AI pair-programmer inside
+VS Code via Agentforce Vibes — every generated class was reviewed, tested against
+real data, and iterated on before being deployed, including catching and fixing
+a false-positive matching bug found through deliberate adversarial testing.
